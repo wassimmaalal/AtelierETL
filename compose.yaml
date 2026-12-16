@@ -1,0 +1,135 @@
+services:
+  http-source:
+    image: python:3.12-alpine
+    command:
+      - python
+      - -c
+      - |
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/sample.csv":
+                    self.send_error(404)
+                    return
+                body = ("id,country,request,packet_size\n"
+                        "1,FR,http://duckduck.fr/1,13\n"
+                        "2,ES,http://duckduck.es/2,4878\n"
+                        "3,FR,http://duckduck.fr/3,23\n"
+                        "4,DE,http://duckduck.de/4,457\n"
+                        "5,FR,http://duckduck.fr/5,43\n"
+                        "6,DE,http://duckduck.de/6,857\n"
+                        "7,FR,http://duckduck.fr/7,13\n"
+                        "8,GB,http://duckduck.gb/8,457\n"
+                        "9,GB,http://duckduck.go/9,5157\n"
+                        "10,US,http://duckduck.us/10,87\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, format, *args):
+                pass
+        HTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+    expose:
+      - "8000"
+    networks:
+      - etl
+
+  airflow-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - etl
+
+  warehouse-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: etl
+      POSTGRES_PASSWORD: etl
+      POSTGRES_DB: warehouse
+    volumes:
+      - warehouse-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "etl", "-d", "warehouse"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - etl
+
+  airflow-init:
+    image: apache/airflow:2.10.5
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      warehouse-db:
+        condition: service_healthy
+    environment: &airflow-environment
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
+      _PIP_ADDITIONAL_REQUIREMENTS: apache-airflow==2.10.5 apache-airflow-providers-http==5.2.0 apache-airflow-providers-postgres==5.14.0
+    volumes: &airflow-volumes
+      - ./dagetl.py:/opt/airflow/dags/dagetl.py:ro
+      - ./connections.json:/opt/airflow/config/connections.json:ro
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        airflow connections import /opt/airflow/config/connections.json &&
+        (airflow users create --username airflow --password airflow --firstname Airflow --lastname Admin --role Admin --email airflow@example.com || true)
+    networks:
+      - etl
+
+  airflow-webserver:
+    image: apache/airflow:2.10.5
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment: *airflow-environment
+    volumes: *airflow-volumes
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    networks:
+      - etl
+
+  airflow-scheduler:
+    image: apache/airflow:2.10.5
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      http-source:
+        condition: service_started
+      warehouse-db:
+        condition: service_healthy
+    environment: *airflow-environment
+    volumes: *airflow-volumes
+    command: scheduler
+    networks:
+      - etl
+
+volumes:
+  airflow-db-data:
+  warehouse-db-data:
+
+networks:
+  etl:
+    driver: bridge

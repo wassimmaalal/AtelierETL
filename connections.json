@@ -1,0 +1,18 @@
+[
+  {
+    "conn_id": "source_http",
+    "conn_type": "http",
+    "description": "Service HTTP répliquable qui fournit sample.csv",
+    "host": "http://http-source:8000"
+  },
+  {
+    "conn_id": "warehouse",
+    "conn_type": "postgres",
+    "description": "Base PostgreSQL du data warehouse",
+    "host": "warehouse-db",
+    "schema": "warehouse",
+    "login": "etl",
+    "password": "etl",
+    "port": 5432
+  }
+]
